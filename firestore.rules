@@ -1,0 +1,315 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Reusable Helpers ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isVerifiedOwner(ownerId) {
+      return isVerified() && request.auth.uid == ownerId;
+    }
+
+    function isValidCurrency(code) {
+      return code in ['USD', 'EUR', 'GBP', 'AUD', 'CAD', 'INR', 'JPY'];
+    }
+
+    function isValidEntryType(t) {
+      return t in ['income', 'expense'];
+    }
+
+    function isValidPaymentMethod(m) {
+      return m in ['cash', 'card', 'transfer', 'check'];
+    }
+
+    function isValidFrequency(f) {
+      return f in ['weekly', 'biweekly', 'monthly'];
+    }
+
+    function isValidDateString(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function parentBakeryExists(ownerId) {
+      return exists(/databases/$(database)/documents/bakeries/$(ownerId))
+        || existsAfter(/databases/$(database)/documents/bakeries/$(ownerId));
+    }
+
+    function categoryExists(ownerId, categoryId) {
+      return exists(/databases/$(database)/documents/bakeries/$(ownerId)/categories/$(categoryId))
+        || existsAfter(/databases/$(database)/documents/bakeries/$(ownerId)/categories/$(categoryId));
+    }
+
+    // ---- Validation Blueprints (Anti-Update-Gap) ----
+    function isValidBakery(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'currency', 'monthlyGoalCents',
+          'hasSeeded', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'currency', 'monthlyGoalCents',
+          'hasSeeded', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidCurrency(data.currency)
+        && data.monthlyGoalCents is int && data.monthlyGoalCents >= 0 && data.monthlyGoalCents <= 1000000000
+        && data.hasSeeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'type', 'monthlyBudgetCents',
+          'color', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'type', 'monthlyBudgetCents',
+          'color', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 48
+        && isValidEntryType(data.type)
+        && data.monthlyBudgetCents is int && data.monthlyBudgetCents >= 0 && data.monthlyBudgetCents <= 1000000000
+        && isValidHexColor(data.color)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'amountCents', 'categoryId', 'categoryName',
+          'title', 'notes', 'paymentMethod', 'date', 'reference',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'amountCents', 'categoryId', 'categoryName',
+          'title', 'notes', 'paymentMethod', 'date', 'reference',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isValidEntryType(data.type)
+        && data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 1000000000
+        && isValidId(data.categoryId)
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 48
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.notes is string && data.notes.size() <= 500
+        && isValidPaymentMethod(data.paymentMethod)
+        && isValidDateString(data.date)
+        && data.reference is string && data.reference.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecurringItem(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'amountCents', 'categoryId', 'categoryName',
+          'title', 'paymentMethod', 'frequency', 'dayOfMonth',
+          'lastLoggedDate', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'amountCents', 'categoryId', 'categoryName',
+          'title', 'paymentMethod', 'frequency', 'dayOfMonth',
+          'lastLoggedDate', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && data.ownerId == request.auth.uid
+        && isValidEntryType(data.type)
+        && data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 1000000000
+        && isValidId(data.categoryId)
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 48
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && isValidPaymentMethod(data.paymentMethod)
+        && isValidFrequency(data.frequency)
+        && data.dayOfMonth is int && data.dayOfMonth >= 1 && data.dayOfMonth <= 28
+        && data.lastLoggedDate is string && (data.lastLoggedDate.size() == 0 || isValidDateString(data.lastLoggedDate))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Collection Rules ----
+    match /bakeries/{ownerId} {
+      allow get: if isValidId(ownerId) && isOwner(ownerId) && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(ownerId)
+        && isValidId(ownerId)
+        && isValidBakery(incoming(), ownerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(ownerId)
+        && isValidId(ownerId)
+        && isValidBakery(incoming(), ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update bakery profile settings
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency', 'monthlyGoalCents', 'updatedAt'])
+          // Action: Mark sample data seeded (one-way false -> true)
+          || (
+            existing().hasSeeded == false
+            && incoming().hasSeeded == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hasSeeded', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(ownerId) && isValidId(categoryId)
+          && isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentBakeryExists(ownerId);
+
+        allow update: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().type == existing().type
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'monthlyBudgetCents', 'color', 'updatedAt'])
+          && parentBakeryExists(ownerId);
+
+        allow delete: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(categoryId)
+          && existing().ownerId == request.auth.uid
+          && parentBakeryExists(ownerId);
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isValidId(ownerId) && isValidId(transactionId)
+          && isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentBakeryExists(ownerId)
+          && categoryExists(ownerId, incoming().categoryId);
+
+        allow update: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'amountCents', 'categoryId', 'categoryName',
+            'title', 'notes', 'paymentMethod', 'date', 'reference', 'updatedAt'
+          ])
+          && parentBakeryExists(ownerId)
+          && (incoming().categoryId == existing().categoryId || categoryExists(ownerId, incoming().categoryId));
+
+        allow delete: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(transactionId)
+          && existing().ownerId == request.auth.uid
+          && parentBakeryExists(ownerId);
+      }
+
+      match /recurring/{recurringId} {
+        allow get: if isValidId(ownerId) && isValidId(recurringId)
+          && isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+        allow list: if isOwner(ownerId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(recurringId)
+          && isValidRecurringItem(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentBakeryExists(ownerId)
+          && categoryExists(ownerId, incoming().categoryId);
+
+        allow update: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(recurringId)
+          && isValidRecurringItem(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Edit schedule details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'amountCents', 'categoryId', 'categoryName',
+              'title', 'paymentMethod', 'frequency', 'dayOfMonth', 'active', 'updatedAt'
+            ])
+            // Action: Mark logged occurrence
+            || incoming().diff(existing()).affectedKeys().hasOnly(['lastLoggedDate', 'updatedAt'])
+          )
+          && parentBakeryExists(ownerId)
+          && (incoming().categoryId == existing().categoryId || categoryExists(ownerId, incoming().categoryId));
+
+        allow delete: if isVerifiedOwner(ownerId)
+          && isValidId(ownerId)
+          && isValidId(recurringId)
+          && existing().ownerId == request.auth.uid
+          && parentBakeryExists(ownerId);
+      }
+    }
+  }
+}

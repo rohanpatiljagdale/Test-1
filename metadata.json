@@ -1,0 +1,6 @@
+{
+  "name": "Crumb Ledger",
+  "description": "Track bakery income, ingredient and operating expenses, budgets, and recurring bills in one clean ledger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
